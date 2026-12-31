@@ -112,6 +112,38 @@ function finger(events,o){ // events: [{u,notes:[{p,end,pri}],held:[]}]
   if(col.length){let q=col[col.length-1].cur.reduce((a,b)=>b.c<a.c?b:a);for(let i=col.length-1;i>=0;i--){const{e}=col[i];e.notes.forEach((n,j)=>{n.s=q.x.f[j][0];n.f=q.x.f[j][1]});q=q.b}}
   return{dropped,folded}}
 
+/* Optimized fingering. The first pass above settles which notes are playable; this one then weighs every
+   shape together with where the hand sits (hp = the fret under the index finger) and how long there is to move. */
+function handShapes(ps,tun,maxFret,capo,cache){const k=ps.join();let S=cache.get(k);if(S)return S;const opts=ps.map(p=>tun.map((o,s)=>[s,p-o-capo]).filter(x=>x[1]>=0&&x[1]<=maxFret-capo)),out=[];
+  const rec=(i,used,cur,lo,hi)=>{if(out.length>900)return;if(i===ps.length){addHands(cur.slice(),out);return}
+    for(const[s,f]of opts[i]){if(used>>s&1)continue;const l=f?Math.min(lo||99,f):lo,h=f?Math.max(hi,f):hi;if(h-l>5)continue;cur.push([s,f]);rec(i+1,used|1<<s,cur,l,h);cur.pop()}};
+  rec(0,0,[],0,0);S=out.sort((a,b)=>a.cost-b.cost).slice(0,90);cache.set(k,S);return S}
+function addHands(f,out){const fr=f.map((x,i)=>[x[1],x[0],i]).filter(x=>x[0]).sort((a,b)=>a[0]-b[0]||b[1]-a[1]);let c=0;for(const[,x]of f)c+=x===0?-.25:x>12?.3*(x-12):0;
+  const ss=f.map(x=>x[0]).sort((a,b)=>a-b);for(let k=1;k<ss.length;k++)c+=.3*(ss[k]-ss[k-1]-1);
+  if(!fr.length){out.push({f,hp:0,fg:f.map(()=>0),cost:c,span:0});return}
+  const lo=fr[0][0],hi=fr[fr.length-1][0];
+  for(let hp=Math.max(1,hi-4);hp<=lo;hp++){for(const barre of fr.filter(x=>x[0]===lo).length>1?[0,1]:[0]){const fg=f.map(()=>0);let last=0,ok=1,x=c+.03*hp;
+      for(const[a,,i]of fr){const g=barre&&a===lo?1:Math.max(last+1,Math.min(4,a-hp+1));if(g>4||barre&&lo!==hp){ok=0;break}fg[i]=g;last=g;if(g===4)x+=.15;if(a-hp>3)x+=lo<5?3:1.6}
+      if(barre)x+=.6;if(ok)out.push({f,hp,fg,cost:x+(fr.length>1?.25*(hi-lo):0),span:hi-lo})}}}
+function handPath(evs,get,sec){ // cheapest walk through the shapes; returns {cost,moves,picks}
+  let prev=null;const col=[];
+  for(const e of evs){if(!e.notes.length)continue;const all=[...e.notes,...(e.hs||[])],S=get(e,all);if(!S.length)continue;const cur=S.map(x=>({x,c:1e9,b:null,hp:x.hp}));
+    if(!prev)for(const q of cur)q.c=q.x.cost;
+    else{const gap=Math.max(.03,(e.u-prev.u)*sec),speed=Math.min(3,Math.max(.4,.22/gap)),hold=(e.hs||[]).map((n,i)=>[prev.all.indexOf(n),e.notes.length+i]).filter(x=>x[0]>=0),one=all.length===1&&prev.all.length===1,leg=one&&(all[0].leg||all[0].after||prev.all[0].slide);
+      for(const q of cur)for(const r of prev.cur){const a=q.x,b=r.x;let t=0,hp=a.hp||r.hp;if(a.hp&&r.hp&&a.hp!==r.hp)t+=(1+.45*Math.abs(a.hp-r.hp))*speed*(b.hp?1:.5);
+        for(const[i,j]of hold)if(b.f[i][0]!==a.f[j][0])t+=30;else if(b.fg[i]!==a.fg[j])t+=4;
+        if(one){const d=Math.abs(a.f[0][0]-b.f[0][0]);if(d>1)t+=.3*(d-1)*Math.min(1.5,speed);if(leg&&d)t+=2.5;if(d&&a.fg[0]&&a.fg[0]===b.fg[0]&&a.hp===r.hp)t+=.35*speed}
+        const c=r.c+t+a.cost;if(c<q.c){q.c=c;q.b=r;q.hp=hp}}}
+    prev={cur,u:e.u,all};col.push({cur,e})}
+  if(!col.length)return{cost:0,moves:0,picks:[],high:0,span:0};
+  let q=col[col.length-1].cur.reduce((a,b)=>b.c<a.c?b:a);const cost=q.c,picks=[];for(let i=col.length-1;i>=0;i--){picks.unshift({e:col[i].e,x:q.x});q=q.b}
+  let moves=0,h=0,high=0,span=0;for(const{x}of picks){if(x.hp){if(h&&h!==x.hp)moves++;h=x.hp}for(const f of x.f)high=Math.max(high,f[1]);span=Math.max(span,x.span)}
+  return{cost,moves,picks,high,span}}
+function measureHands(evs,sec){return handPath(evs,(e,all)=>{return ownHands(all)},sec)}
+function ownHands(all){const out=[],f=all.map(n=>[n.s,n.f]);addHands(f,out);if(!out.length){const fr=f.map(x=>x[1]).filter(Boolean);out.push({f,hp:Math.min(...fr),fg:f.map(()=>0),cost:8,span:Math.max(...fr)-Math.min(...fr)})}return out}
+function optimizeHands(evs,o,sec){const cache=new Map(),was=measureHands(evs,sec);let r=handPath(evs,(e,all)=>[...ownHands(all),...handShapes(all.map(n=>n.p),o.tun,o.maxFret,o.capo,cache)],sec);if(r.cost>was.cost)r=was;
+  for(const{e,x}of r.picks)e.notes.forEach((n,j)=>{n.s=x.f[j][0];n.f=x.f[j][1];n.fg=x.fg[j]});return r}
+
 /* ---------- build the written score ----------
    opts: {mode:'lead'|'solo'|'band'|'track', track, tuning, capo, maxFret, transpose, octave:'auto'|n, scale:.5|1|2, meter, tab, staff} */
 function engrave(s,opts={}){
@@ -167,8 +199,18 @@ function engrave(s,opts={}){
       let sh;if(o.octave!=='auto')sh=[+o.octave*12,+o.octave*12];else if(p.solo&&vs.length>1){const top=octaveShift(vs[0].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,68),bot=octaveShift(vs[1].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,48);sh=[top,bot]}else{const x=octaveShift(all,p.tuning,o.maxFret,cap,/bass/.test(p.tun)?38:64);sh=[x,x]}
       vs.forEach((v,i)=>v.forEach(e=>e.notes.forEach(n=>{n.p+=sh[i];if(n.slideFrom!=null)n.slideFrom+=sh[i]})));p.shift=sh;
       shiftInfo.push(...sh.slice(0,vs.length).filter(x=>x).map(x=>p.name+(x>0?' up ':' down ')+Math.abs(x)/12+(Math.abs(x)===12?' octave':' octaves')));
-      const m=new Map();vs.forEach((v,vi)=>v.forEach(e=>{const x=m.get(e.u)||m.set(e.u,{u:e.u,notes:[]}).get(e.u);e.notes.forEach((n,j)=>{n.end=e.end;n.pri=(vi===0?10:5)+(j===0?3:0)-j;x.notes.push(n)})}));
-      const evs=[...m.values()].sort((a,b)=>a.u-b.u),r=finger(evs,{tun:p.tuning,maxFret:o.maxFret,capo:cap});dropped+=r.dropped;folded+=r.folded;
+      const src=vs.map(v=>v.map(e=>({notes:e.notes.slice(),end:e.end}))),fo={tun:p.tuning,maxFret:o.maxFret,capo:cap},sec=60/((s.tempos[0].bpm*sc)||120)/UQ;
+      const pass=ex=>{const m=new Map();vs.forEach((v,vi)=>v.forEach((e,i)=>{e.notes=src[vi][i].notes.slice();e.end=src[vi][i].end;const x=m.get(e.u)||m.set(e.u,{u:e.u,notes:[]}).get(e.u);
+          e.notes.forEach((n,j)=>{if(n.p0===undefined)n.p0=n.p;n.p=n.p0+ex;n.end=e.end;delete n.drop;delete n.cut;delete n.fold;delete n.fg;
+            // keep the melody first, then the lowest note, then what lies between
+            n.pri=vi===0?20-j:j===e.notes.length-1?9:5-j*.1;x.notes.push(n)})}));
+        const evs=[...m.values()].sort((a,b)=>a.u-b.u),r=finger(evs,fo);return{evs,r}};
+      let{evs,r}=pass(0);
+      if(o.optimize){const before=measureHands(evs,sec),N=all.length||1,tries=[];
+        for(const ex of o.octave==='auto'?[0,-12,12]:[0]){const t=pass(ex),q=optimizeHands(t.evs,fo,sec);tries.push({ex,score:(q.cost+40*t.r.dropped+12*t.r.folded)/N+(ex?.35:0)})}
+        const best=tries.reduce((a,b)=>b.score<a.score?b:a);({evs,r}=pass(best.ex));const after=optimizeHands(evs,fo,sec);sh=sh.map(x=>x+best.ex);p.shift=sh;p.opt={before,after,score:best.score};
+        if(best.ex)shiftInfo.push(p.name+(best.ex>0?' up ':' down ')+'1 more octave for easier fingering')}
+      dropped+=r.dropped;folded+=r.folded;
       vs.forEach(v=>v.forEach(e=>{e.notes=e.notes.filter(n=>!n.drop)}));
       // held notes that had to be let go
       vs.forEach(v=>v.forEach(e=>{const c=Math.min(...e.notes.map(n=>n.cut||1e9));if(c<e.end&&c>e.u)e.end=c}));
@@ -179,10 +221,11 @@ function engrave(s,opts={}){
     p.evs=vs;p.bars=bars.map((b,i)=>vs.map(v=>[]));
     vs.forEach((v,vi)=>fillBars(p,v,vi,bars,bi,qz));
   }
+  const op=parts.filter(p=>p.opt);if(op.length){const t=(k,f)=>op.reduce((a,p)=>f(a,p.opt[k]),0),mv=k=>t(k,(a,x)=>a+x.moves),hi=k=>t(k,(a,x)=>Math.max(a,x.high));const cb=t('before',(a,x)=>a+x.cost),ca=t('after',(a,x)=>a+x.cost),pc=Math.round((1-ca/cb)*100);info.push((pc>0?'Fingering optimized, about '+pc+'% easier by Tabwerk’s estimate (moves, stretches and speed together).':'The fingering was already as easy as Tabwerk can make it.')+' Hand moves: '+mv('before')+' before, '+mv('after')+' now. Highest fret: '+hi('before')+' before, '+hi('after')+' now.')}
   if(shiftInfo.length)info.push('Moved to fit the instrument: '+shiftInfo.join(', ')+'.');
   if(folded)info.push(folded+(folded===1?' note was':' notes were')+' outside the fretboard and moved by an octave.');
   if(dropped)info.push(dropped+(dropped===1?' note was':' notes were')+' left out because no hand shape reaches '+(dropped===1?'it':'them')+'.');
-  return{title:s.name,sub:o.sub||'',bars,parts,key:kf,minor:key.minor,meter:[tn,td],scale:sc,info,k:qk,loop:ls!=null?[ls,le]:null}}
+  return{title:s.name,sub:o.sub||'',bars,parts,key:kf,minor:key.minor,score:op.reduce((a,p)=>a+p.opt.score,0)/(op.length||1),fingers:!!o.fingers&&op.length>0,meter:[tn,td],scale:sc,info,k:qk,loop:ls!=null?[ls,le]:null}}
 
 /* split a voice into writable note values with ties */
 function fillBars(p,evs,vi,bars,bi,qz){
@@ -212,7 +255,7 @@ function toTex(E,view='both'){const q=x=>'"'+String(x).replace(/["\\]/g,"'")+'"'
     for(let v=0;v<p.evs.length;v++){if(two)L.push('\\voice');
       E.bars.forEach((b,i)=>{let h='';if(v===0){if(b.showTs)h+='\\ts ('+b.ts.join(' ')+') ';if(!i&&!p.drum)h+='\\clef '+(bass||p.clef==='F'?'F4':'G2')+' '+(p.ott?'\\ottava '+(p.ott>0?'8va':'8vb')+' ':'');if(!i&&!p.drum)h+='\\ks '+keyName(E.key).replace('F#','F#')+' ';if(b.bpm!=null)h+='\\tempo '+Math.round(b.bpm)+' ';if(b.ro)h+='\\ro ';if(b.rc)h+='\\rc '+b.rc+' '}
         const bt=p.bars[i][v].map(x=>{const[d,dot]=beatVal(x),pr=(dot?'d ':'')+(x.tu?'tu 3 ':'');let s;
-          if(!x.ev)s='r';else{const ns=x.ev.notes.map(n=>{if(p.drum)return DRUM_TEX(n.drum);if(p.plain){const z=spell(n.p,E.key),e=[];if(x.tie)e.push('t');if(n.vib&&x.d>=24&&!x.tie)e.push('v');return z.step+(z.alter>0?'#':z.alter<0?'b':'')+z.oct+(e.length?'{'+e.join(' ')+'}':'')}const st=n.s+1,last=x===lastPiece(p,v,x),e=[];if(n.vib&&x.d>=24&&!x.tie)e.push('v');if(last&&n.tech==='sl')e.push('sl');if(last&&n.tech==='h')e.push('h');return(x.tie?'-':n.f)+'.'+st+(e.length?' {'+e.join(' ')+'}':'')});if(p.drum&&x.tie)s='r';else s=ns.length>1?'('+(p.drum?[...new Set(ns)]:ns).join(' ')+')':ns[0]}
+          if(!x.ev)s='r';else{const ns=x.ev.notes.map(n=>{if(p.drum)return DRUM_TEX(n.drum);if(p.plain){const z=spell(n.p,E.key),e=[];if(x.tie)e.push('t');if(n.vib&&x.d>=24&&!x.tie)e.push('v');return z.step+(z.alter>0?'#':z.alter<0?'b':'')+z.oct+(e.length?'{'+e.join(' ')+'}':'')}const st=n.s+1,last=x===lastPiece(p,v,x),e=[];if(n.vib&&x.d>=24&&!x.tie)e.push('v');if(last&&n.tech==='sl')e.push('sl');if(last&&n.tech==='h')e.push('h');if(E.fingers&&n.fg&&!x.tie)e.push('lf '+(n.fg+1));return(x.tie?'-':n.f)+'.'+st+(e.length?' {'+e.join(' ')+'}':'')});if(p.drum&&x.tie)s='r';else s=ns.length>1?'('+(p.drum?[...new Set(ns)]:ns).join(' ')+')':ns[0]}
           return s+'.'+d+(pr?' {'+pr.trim()+'}':'')});
         L.push(h+(bt.length?bt.join(' '):'r.1')+(i<E.bars.length-1?' |':''))})}});
   return L.join('\n')}
@@ -239,7 +282,7 @@ function toMusicXML(E){const X=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','
           const last=lastPiece(p,v,x)===x,prv=x.ev.prevTech;
           x.ev.notes.forEach((n,j)=>{let pit;if(p.drum){const r=DR[n.drum]||['G',5,'x'];pit=`<unpitched><display-step>${r[0]}</display-step><display-octave>${r[1]}</display-octave></unpitched>`}else{const s=spell(n.p,E.key);pit=`<pitch><step>${s.step}</step>${s.alter?`<alter>${s.alter}</alter>`:''}<octave>${s.oct}</octave></pitch>`}
             const ts=!last&&!p.drum,te=x.tie;let no=(te?'<tied type="stop"/>':'')+(ts?'<tied type="start"/>':'')+(j?'':tup);
-            if(st===2){let t=`<string>${n.s+1}</string><fret>${n.f}</fret>`;if(n.tech==='h'&&last)t+='<hammer-on number="1" type="start">H</hammer-on>';if(n.hs&&!x.tie)t+='<hammer-on number="1" type="stop"/>';no+=`<technical>${t}</technical>`}
+            if(st===2){let t=`<string>${n.s+1}</string><fret>${n.f}</fret>`;if(n.tech==='h'&&last)t+='<hammer-on number="1" type="start">H</hammer-on>';if(n.hs&&!x.tie)t+='<hammer-on number="1" type="stop"/>';if(E.fingers&&n.fg&&!x.tie)t='<fingering>'+n.fg+'</fingering>'+t;no+=`<technical>${t}</technical>`}
             if(n.tech==='sl'&&last)no+='<slide type="start" number="1" line-type="solid"/>';if(n.ss&&!x.tie)no+='<slide type="stop" number="1" line-type="solid"/>';
             if(n.vib&&!x.tie&&x.d>=24&&st===1)no+='<ornaments><wavy-line type="start" number="1"/><wavy-line type="stop" number="1"/></ornaments>';
             const nh=p.drum&&(DR[n.drum]||[0,0,'x'])[2];
