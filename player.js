@@ -13,7 +13,14 @@ class Mixer{
     this.end=this.sec(song.length);this.ls=song.loop?this.sec(song.loop.start):null;this.seek(0)}
   sec(t){let m=this.map[0];for(const x of this.map)if(x.t<=t)m=x;return m.s+(t-m.t)*m.k}
   tick(s){let m=this.map[0];for(const x of this.map)if(x.s<=s)m=x;return m.t+(s-m.s)/m.k}
-  seek(s){this.pos=Math.max(0,s);this.voices=[];this.i=this.ev.findIndex(e=>e.s>=this.pos-1e-4);if(this.i<0)this.i=this.ev.length}
+  seek(s,keep){this.pos=Math.max(0,s);this.voices=[];this.i=this.ev.findIndex(e=>e.s>=this.pos-1e-4);if(this.i<0)this.i=this.ev.length;
+    // pick up long notes that are already sounding, without their attack
+    if(keep)for(let j=this.i-1;j>=0&&j>this.i-200;j--){const e=this.ev[j];if(e.e>this.pos+.06&&e.kind!=='drum'){this.start(e);const v=this.voices[this.voices.length-1];v.n=Math.floor((this.pos-e.s)/this.rateMul*this.sr);v.st=1;
+        if(e.inst&&e.inst.smp){v.env=Math.max(e.inst.adsr[2],40);const q=e.inst.smp;if(q.loop>=0)v.ph=q.loop;else v.done=1}}}
+    this.voices=this.voices.filter(v=>!v.done)}
+  chunk(n,loop){ // next block of sound, going round the repeat when there is one
+    const left=Math.ceil((this.end-this.pos)/this.rateMul*this.sr);let wrap=false;if(left<=n){n=Math.max(1,left);wrap=true}
+    const p=this.pos,[L,R]=this.render(n);if(wrap&&loop){const v=this.voices;this.seek(this.ls??0);this.voices=v}return{L,R,p,n,end:wrap&&!loop}}
   guitar(p){let b=this.pluck.get(p);if(b)return b;const f=440*2**((p-69)/12),sr=this.sr,N=Math.max(2,sr/f),n=Math.floor(N),fr=N-n,L=new Float32Array(n+2),len=Math.floor(sr*2.6);b=new Float32Array(len);
     let sd=p*7919+1,lp=0;for(let i=0;i<n+2;i++){sd=(sd*1103515245+12345)&0x7fffffff;const w=sd/0x3fffffff-1;lp+=(w-lp)*(p>60?.75:.5);L[i]=lp}
     const pk=Math.floor(n*.18)||1,E=L.slice();for(let i=0;i<n;i++)L[i]=E[i]-E[(i+pk)%n]*.8;
@@ -54,23 +61,36 @@ class Mixer{
 function gameEvents(s){return s.tracks.flatMap((t,tr)=>t.notes.map(n=>{const inst=s.insts&&n.inst!=null?s.insts[n.inst]:null;
   if(t.drum&&!(inst&&inst.smp))return{t:n.t,d:n.d,kind:'drum',drum:n.drum,v:n.v,tr};
   return{...n,tr,kind:inst?'pcm':t.ch==='wave'?'wave':t.ch==='midi'?'guitar':t.ch==='pcm'?'pulse':'pulse',inst,p:n.p,v:n.v,gain:n.gain!=null?1:undefined}}))}
-function partEvents(E){const k=E.k,tabs=E.parts.some(p=>!p.plain&&!p.drum);return E.parts.flatMap((p,i)=>tabs&&p.plain?[]:p.evs.flatMap(v=>v.flatMap(e=>e.notes.map((n,j)=>p.drum?{t:e.u/k,d:(e.end-e.u)/k,kind:'drum',drum:n.drum,v:n.v,tr:'p'+i}:{t:e.u/k+j*.0,d:(e.end-e.u)/k,kind:'guitar',p:n.p,v:Math.min(120,n.v+15),tr:'p'+i}))))}
+function partEvents(E,song){const own=new Map();song.tracks.forEach((t,i)=>t.notes.forEach(n=>own.set(n,i)));const k=E.k,tabs=E.parts.some(p=>!p.plain&&!p.drum);return E.parts.flatMap((p,i)=>tabs&&p.plain?[]:p.evs.flatMap(v=>v.flatMap(e=>e.notes.map((n,j)=>p.drum?{t:e.u/k,d:(e.end-e.u)/k,kind:'drum',drum:n.drum,v:n.v,tr:own.get(n.src)??'p'+i}:{t:e.u/k+j*.0,d:(e.end-e.u)/k,kind:'guitar',p:n.p,v:Math.min(120,n.v+15),tr:own.get(n.src)??'p'+i}))))}
 function wavBytes(mix,secs){const sr=mix.sr,N=Math.floor(secs*sr),o=new Uint8Array(44+N*4),d=new DataView(o.buffer),W=(p,s)=>[...s].forEach((c,i)=>o[p+i]=c.charCodeAt(0));
   W(0,'RIFF');d.setUint32(4,36+N*4,true);W(8,'WAVEfmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,2,true);d.setUint32(24,sr,true);d.setUint32(28,sr*4,true);d.setUint16(32,4,true);d.setUint16(34,16,true);W(36,'data');d.setUint32(40,N*4,true);
   mix.seek(0);for(let i=0;i<N;i+=4096){const n=Math.min(4096,N-i),[L,R]=mix.render(n);for(let j=0;j<n;j++){d.setInt16(44+(i+j)*4,L[j]*32000,true);d.setInt16(46+(i+j)*4,R[j]*32000,true)}}return o}
-class Player{ // schedules short rendered blocks ahead of the audio clock
-  constructor(on){this.on=on;this.playing=false;this.loop=true;this.q=[]}
-  ctx(){if(!this.ac){this.ac=new (window.AudioContext||window.webkitAudioContext)();this.gain=this.ac.createGain();this.gain.connect(this.ac.destination);this.mix=new Mixer(this.ac.sampleRate)}if(this.ac.state==='suspended')this.ac.resume();return this.ac}
-  load(song,ev,keep){const s=keep&&this.mix&&this.song===song?this.time():0;this.song=song;this.evs=ev;if(this.mix){this.mix.load(song,ev);this.mix.seek(s);this.cut();this.cur=s;this.next=this.ac.currentTime+.05}else this.cur=s}
-  cut(){for(const x of this.q)try{x.src.stop()}catch(e){}this.q=[]}
-  play(){this.ctx();if(this.mix.song!==this.song||this.mix.src!==this.evs){this.mix.load(this.song,this.evs);this.mix.src=this.evs;this.mix.seek(this.cur||0)}if(this.mix.pos>=this.mix.end-.01)this.mix.seek(0);this.playing=true;this.next=this.ac.currentTime+.06;clearInterval(this.tm);this.tm=setInterval(()=>this.fill(),60);this.fill();this.on()}
-  pause(){this.cur=this.time();this.playing=false;clearInterval(this.tm);this.cut();if(this.mix)this.mix.seek(this.cur);this.on()}
-  seek(s){this.cur=s;if(this.mix&&this.mix.song===this.song){this.mix.seek(s);this.cut();this.next=this.ac.currentTime+.04;if(this.playing)this.fill()}this.on()}
-  fill(){const c=this.ac,M=this.mix;if(this.next<c.currentTime)this.next=c.currentTime+.03;
-    while(this.next<c.currentTime+.38){let n=4096;const left=Math.ceil((M.end-M.pos)/M.rateMul*M.sr);let wrap=false;if(left<=n){n=Math.max(1,left);wrap=true}
-      const p0=M.pos,[L,R]=M.render(n),b=c.createBuffer(2,n,M.sr);b.copyToChannel(L,0);b.copyToChannel(R,1);const s=c.createBufferSource();s.buffer=b;s.connect(this.gain);s.start(this.next);this.q.push({src:s,at:this.next,p:p0,z:this.next+n/M.sr});this.next+=n/M.sr;
-      if(wrap){if(this.loop){const vs=M.voices;M.seek(M.ls??0);M.voices=vs}else{clearInterval(this.tm);const at=(this.next-c.currentTime)*1000;setTimeout(()=>{if(this.playing&&!this.loop){this.playing=false;this.cur=0;M.seek(0);this.on()}},at);break}}}
-    this.q=this.q.filter(x=>x.z>c.currentTime-.1)}
-  time(){if(!this.playing||!this.ac)return this.cur||0;const t=this.ac.currentTime;let x=this.q[0];for(const y of this.q)if(y.at<=t)x=y;return x?x.p+Math.max(0,Math.min(t,x.z)-x.at)*this.mix.rateMul:this.cur||0}
+/* Plays blocks made by the mixer. The mixer runs in a worker, so drawing and scrolling cannot interrupt the sound. */
+const AHEAD=1.3,BLOCK=4096;
+class Player{
+  constructor(on){this.on=on;this.playing=false;this.loop=true;this.q=[];this.gen=0;this.wait=0}
+  ctx(){if(!this.ac){this.ac=new (window.AudioContext||window.webkitAudioContext)();this.gain=this.ac.createGain();this.gain.connect(this.ac.destination);this.mix=new Mixer(this.ac.sampleRate);
+      try{this.w=new Worker('player-worker.js');this.w.onmessage=e=>this.got(e.data);this.w.onerror=e=>{e.preventDefault&&e.preventDefault();this.w=null;this.sent=null;if(this.playing)this.restart(this.time())}}catch(e){this.w=null}}
+    if(this.ac.state==='suspended')this.ac.resume();return this.ac}
+  load(song,ev,keep){const s=keep&&this.song===song?this.time():0;this.song=song;this.evs=ev;this.cur=s;if(this.mix){this.mix.load(song,ev);this.sent=null;if(this.playing)this.restart(s,keep)}}
+  send(){if(this.sent===this.evs)return;this.sent=this.evs;if(this.mix.song!==this.song||this.mix.src!==this.evs){this.mix.load(this.song,this.evs);this.mix.src=this.evs}
+    if(this.w){const s=this.song;this.w.postMessage({cmd:'load',rate:this.ac.sampleRate,song:{tempos:s.tempos,tpq:s.tpq,length:s.length,loop:s.loop},ev:this.evs})}}
+  play(){this.ctx();this.send();let s=this.cur||0;if(s>=this.mix.end-.01)s=0;this.playing=true;this.restart(s);clearInterval(this.tm);this.tm=setInterval(()=>this.fill(),100);this.on()}
+  pause(){this.cur=this.time();this.playing=false;clearInterval(this.tm);this.gen++;this.fade(this.ac.currentTime);this.q=[];this.on()}
+  seek(s){this.cur=s;if(this.playing)this.restart(s);this.on()}
+  refresh(){if(this.playing)this.restart(null,true);this.on()} // same place, new settings
+  fade(at){if(this.out){const g=this.out;g.gain.setValueAtTime(1,at);g.gain.linearRampToValueAtTime(0,at+.012);for(const x of this.q)try{x.src.stop(at+.014)}catch(e){}this.out=null}}
+  restart(pos,soft){ // a soft restart swaps the sound a moment from now, with no gap
+    this.send();const c=this.ac,at=c.currentTime+(soft?.16:.07);if(pos==null||soft)pos=this.posAt(at);if(soft)for(const x of this.q)x.z=Math.min(x.z,at);
+    this.fade(soft?at:c.currentTime);this.q=soft?this.q.filter(x=>x.at<at):[];this.hold=soft?null:pos;this.gen++;this.next=at;this.wait=0;this.ended=false;this.out=c.createGain();this.out.connect(this.gain);this.cur=pos;
+    const m={cmd:'start',gen:this.gen,pos,rateMul:this.mix.rateMul,loop:this.loop,muted:[...this.mix.muted]};if(this.w)this.w.postMessage(m);else this.mix.seek(pos,true);this.fill()}
+  fill(){if(!this.playing||this.ended)return;const c=this.ac,blk=BLOCK/c.sampleRate;let n=Math.ceil((c.currentTime+AHEAD-this.next)/blk)-this.wait;if(n<=0)return;
+    if(this.w){this.wait+=n;this.w.postMessage({cmd:'more',gen:this.gen,n})}else for(n=Math.min(n,5);n-->0&&!this.ended;)this.got({gen:this.gen,...this.mix.chunk(BLOCK,this.loop)},true);
+    this.q=this.q.filter(x=>x.z>c.currentTime-.6)}
+  got(m,own){if(m.gen!==this.gen||!this.playing)return;if(!own)this.wait=Math.max(0,this.wait-1);const c=this.ac,b=c.createBuffer(2,m.n,c.sampleRate);b.copyToChannel(m.L,0);b.copyToChannel(m.R,1);const s=c.createBufferSource();s.buffer=b;s.connect(this.out);
+    if(this.next<c.currentTime+.005)this.next=c.currentTime+.03;this.next=Math.round(this.next*c.sampleRate)/c.sampleRate;s.start(this.next);this.hold=null;this.q.push({src:s,at:this.next,p:m.p,r:this.mix.rateMul,z:this.next+m.n/c.sampleRate});this.next+=m.n/c.sampleRate;
+    if(m.end){this.ended=true;const g=this.gen;setTimeout(()=>{if(this.gen===g&&this.playing){this.playing=false;clearInterval(this.tm);this.cur=0;this.on()}},(this.next-c.currentTime)*1000)}}
+  posAt(t){let x=null;for(const y of this.q)if(y.at<=t)x=y;if(!x)x=this.q[0];return x?x.p+Math.max(0,Math.min(t,x.z)-x.at)*x.r:this.cur||0}
+  time(){if(!this.playing||!this.ac)return this.cur||0;if(this.hold!=null)return this.hold;const lag=Math.min(.35,this.ac.outputLatency||this.ac.baseLatency||0);return this.posAt(this.ac.currentTime-lag)}
   total(){return songSeconds(this.song)}
 }

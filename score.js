@@ -152,9 +152,9 @@ function engrave(s,opts={}){
   const role=rankTracks(s),parts=[];const pt=(name,vs,x)=>vs.some(v=>v&&v.notes.length)&&parts.push({name,voices:vs.filter(Boolean),...x});
   const gt=o.tuning,isBass=/bass/.test(gt);
   if(o.mode==='whole'){const ch=o.parts||[],pick=s.tracks.map((t,i)=>({t,w:ch[i]||'score'})),tb=pick.filter(x=>x.w==='guitar'&&!x.t.drum);
-    if(o.combine&&tb.length>1){const top=tb.map(x=>x.t).sort((a,b)=>med(b.notes.map(n=>n.p))-med(a.notes.map(n=>n.p)));pt('Guitar',[top[0],{notes:top.slice(1).flatMap(t=>t.notes)}],{tun:isBass?'standard':gt,solo:1})}
+    if(o.combine&&tb.length>1){const top=tb.map(x=>x.t).sort((a,b)=>med(b.notes.map(n=>n.p))-med(a.notes.map(n=>n.p)));pt(o.optimize?'Guitar, optimized':'Guitar',[top[0],{notes:top.slice(1).flatMap(t=>t.notes)}],{tun:isBass?'standard':gt,solo:1})}
     for(const{t,w}of pick){if(w==='hide')continue;if(t.drum)pt(t.name,[t],{drum:true});
-      else if(w==='bass')pt(t.name+' (bass)',[t],{tun:gt==='bass5'?'bass5':'bass'});else if(w==='guitar'&&!(o.combine&&tb.length>1))pt(t.name+' (guitar)',[t],{tun:isBass?'standard':gt});else pt(t.name,[t],{plain:1})}
+      else if(w==='bass')pt(t.name+(o.optimize?' (bass, optimized)':' (bass)'),[t],{tun:gt==='bass5'?'bass5':'bass'});else if(w==='guitar'&&!(o.combine&&tb.length>1))pt(t.name+(o.optimize?' (guitar, optimized)':' (guitar)'),[t],{tun:isBass?'standard':gt});else pt(t.name,[t],{plain:1})}
     if(!parts.length)pt(s.tracks[0].name,[s.tracks[0]],s.tracks[0].drum?{drum:true}:{plain:1})}
   else if(o.mode==='track'){const t=s.tracks[o.track]||s.tracks[0];pt(t.name,[t],{drum:t.drum,tun:gt})}
   else if(o.mode==='solo')pt('Solo guitar',role.bass?[role.lead,role.bass]:[role.lead],{tun:isBass?'standard':gt,solo:1});
@@ -198,7 +198,7 @@ function engrave(s,opts={}){
       p.tuning=TUNINGS[p.tun].t;const cap=/bass/.test(p.tun)?0:o.capo;p.capo=cap;const all=vs.flatMap(v=>v.flatMap(e=>e.notes));
       let sh;if(o.octave!=='auto')sh=[+o.octave*12,+o.octave*12];else if(p.solo&&vs.length>1){const top=octaveShift(vs[0].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,68),bot=octaveShift(vs[1].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,48);sh=[top,bot]}else{const x=octaveShift(all,p.tuning,o.maxFret,cap,/bass/.test(p.tun)?38:64);sh=[x,x]}
       vs.forEach((v,i)=>v.forEach(e=>e.notes.forEach(n=>{n.p+=sh[i];if(n.slideFrom!=null)n.slideFrom+=sh[i]})));p.shift=sh;
-      shiftInfo.push(...sh.slice(0,vs.length).filter(x=>x).map(x=>p.name+(x>0?' up ':' down ')+Math.abs(x)/12+(Math.abs(x)===12?' octave':' octaves')));
+      shiftInfo.push(...sh.slice(0,vs.length).filter(x=>x).map(x=>p.name.replace(/,? optimized/,'')+(x>0?' up ':' down ')+Math.abs(x)/12+(Math.abs(x)===12?' octave':' octaves')));
       const src=vs.map(v=>v.map(e=>({notes:e.notes.slice(),end:e.end}))),fo={tun:p.tuning,maxFret:o.maxFret,capo:cap},sec=60/((s.tempos[0].bpm*sc)||120)/UQ;
       const pass=ex=>{const m=new Map();vs.forEach((v,vi)=>v.forEach((e,i)=>{e.notes=src[vi][i].notes.slice();e.end=src[vi][i].end;const x=m.get(e.u)||m.set(e.u,{u:e.u,notes:[]}).get(e.u);
           e.notes.forEach((n,j)=>{if(n.p0===undefined)n.p0=n.p;n.p=n.p0+ex;n.end=e.end;delete n.drop;delete n.cut;delete n.fold;delete n.fg;
@@ -209,7 +209,7 @@ function engrave(s,opts={}){
       if(o.optimize){const before=measureHands(evs,sec),N=all.length||1,tries=[];
         for(const ex of o.octave==='auto'?[0,-12,12]:[0]){const t=pass(ex),q=optimizeHands(t.evs,fo,sec);tries.push({ex,score:(q.cost+40*t.r.dropped+12*t.r.folded)/N+(ex?.35:0)})}
         const best=tries.reduce((a,b)=>b.score<a.score?b:a);({evs,r}=pass(best.ex));const after=optimizeHands(evs,fo,sec);sh=sh.map(x=>x+best.ex);p.shift=sh;p.opt={before,after,score:best.score};
-        if(best.ex)shiftInfo.push(p.name+(best.ex>0?' up ':' down ')+'1 more octave for easier fingering')}
+        if(best.ex)shiftInfo.push(p.name.replace(/,? optimized/,'')+(best.ex>0?' up ':' down ')+'1 more octave for easier fingering')}
       dropped+=r.dropped;folded+=r.folded;
       vs.forEach(v=>v.forEach(e=>{e.notes=e.notes.filter(n=>!n.drop)}));
       // held notes that had to be let go
