@@ -144,6 +144,68 @@ function ownHands(all){const out=[],f=all.map(n=>[n.s,n.f]);addHands(f,out);if(!
 function optimizeHands(evs,o,sec){const cache=new Map(),was=measureHands(evs,sec);let r=handPath(evs,(e,all)=>[...ownHands(all),...handShapes(all.map(n=>n.p),o.tun,o.maxFret,o.capo,cache)],sec);if(r.cost>was.cost)r=was;
   for(const{e,x}of r.picks)e.notes.forEach((n,j)=>{n.s=x.f[j][0];n.f=x.f[j][1];n.fg=x.fg[j]});return r}
 
+/* ---------- one guitar for several tracks ----------
+   The melody is always kept. Bass and harmony are offered at each moment, and the cheapest path through all
+   hand shapes decides which of them one hand can really hold. Harmony may change octave to fall under the hand.
+   mel, bass: [{u,end,notes}]; harm: list of such lists; level 1 easy, 2 balanced, 3 full */
+function arrangeSolo(mel,bass,harm,o,sec,level,barPos){
+  const lo=Math.min(...o.tun)+o.capo,hi=Math.max(...o.tun)+o.maxFret,cap=level===1?2:level===2?3:4,fit=x=>{while(x<lo)x+=12;while(x>hi)x-=12;return x};
+  const act=(L,u)=>{let i=0,j=L.length-1;if(j<0||L[0].u>u)return null;while(i<j){const m=i+j+1>>1;if(L[m].u<=u)i=m;else j=m-1}return L[i].end>u?L[i]:null};
+  const M=mel.map(e=>({u:e.u,end:e.end,n:e.notes[0]})),T=new Map(),at=u=>T.get(u)||T.set(u,{u,mel:null,bass:null,pc:[],fill:false}).get(u);
+  // while the melody rests for a beat or more, the next track takes over the tune
+  const rest=u=>{const a=M.filter(m=>m.u<=u).pop(),b=M.find(m=>m.u>u);return(a?a.end:-1e9)<=u&&(b?b.u:1e9)-(a?a.end:-1e9)>=24};
+  for(const m of M)at(m.u).mel=m;let fills=0;
+  if(harm.length)for(const e of harm[0])if(rest(e.u)&&!T.has(e.u)){const nx=M.find(m=>m.u>e.u);at(e.u).mel={u:e.u,end:Math.min(e.end,nx?nx.u:1e9),n:e.notes[0],sub:1};fills++}
+  const lead=[...T.values()].filter(t=>t.mel).map(t=>t.mel).sort((a,b)=>a.u-b.u),near=u=>{let d=1e9;for(const[k]of T)if(k!==u)d=Math.min(d,Math.abs(k-u));return d*sec};
+  const bt=bass.length,strong=u=>barPos(u)%48===0,beat=u=>barPos(u)%24===0;let ht=0;for(const h of harm)for(const e of h)ht+=e.notes.length;
+  for(const e of bass){const on=T.has(e.u);if(level===1?strong(e.u)||on&&beat(e.u):level===2?beat(e.u)||on||e.end-e.u>=24:true)if(on||near(e.u)>=.13)at(e.u).bass=e}
+  if(level>1)for(const h of harm)for(const e of h){if(T.has(e.u))continue;const m=act(lead.map(x=>x),e.u);if(m&&m.end-e.u<6)continue;
+      if(near(e.u)>=(level===2?.17:.12)&&(level===3||!m||m.end-m.u>=24))at(e.u).fill=true}
+  const evs=[...T.values()].sort((a,b)=>a.u-b.u),cache=new Map();
+  for(const e of evs){const held=!e.mel&&act(lead,e.u);e.held=held&&held.u<e.u?held:null;e.pcs=[];
+    if(level>1&&(e.fill||beat(e.u)||level===3&&(e.mel||e.bass)))for(const h of harm){const a=act(h,e.u);if(a&&(a.u===e.u||beat(e.u)))for(const n of a.notes)if(!e.pcs.some(x=>x.pc===n.p%12)&&!(e.mel&&e.mel.n===n))e.pcs.push({pc:n.p%12,n,now:a.u===e.u,end:a.end})}}
+  // shapes for one moment, each carrying the notes it plays
+  const get=e=>{const top=e.mel?fit(e.mel.n.p):e.held?fit(e.held.n.p):null,bp=e.bass?fit(e.bass.notes[e.bass.notes.length-1].p):null,out=[],base=[];
+    if(e.mel)base.push({p:top,k:'mel',n:e.mel.n,end:e.mel.end});else if(e.held)base.push({p:top,k:'held',n:e.held.n,end:e.held.end});
+    const roof=top??hi,bs=[[base,0]];if(bp!=null&&!base.some(x=>x.p===bp)&&(top==null||bp<top))bs.unshift([[...base,{p:bp,k:'bass',n:e.bass.notes[e.bass.notes.length-1],end:e.bass.end}],0]);
+    const miss=bp!=null?(strong(e.u)?4.5:beat(e.u)?3:1.8):0;
+    for(const[b]of bs){const hasB=b.some(x=>x.k==='bass'),pen=(bp!=null&&!hasB?miss:0),floor=hasB?bp+3:lo,hs=[];
+      for(const c of e.pcs){for(let q=c.pc;q<=roof-2;q+=12)if(q>=floor&&q>=45&&roof-q<=19&&!b.some(x=>x.p%12===c.pc&&x.k!=='held'))hs.push({p:q,k:'harm',n:c.n,end:c.end,w:(c.now?1.5:.9)*(beat(e.u)?1.25:1)*(e.fill?1.6:1)})}
+      hs.sort((a,c)=>c.p-a.p);const sets=[[]];for(const x of hs.slice(0,6)){sets.push([x]);if(cap>2)for(const y of hs.slice(0,6))if(y.p<x.p&&y.p%12!==x.p%12)sets.push([x,y])}
+      const want=e.pcs.length?Math.min(cap-1,e.pcs.length):0,most=e.pcs.reduce((a,c)=>Math.max(a,c.now?1.5:.9),0)*(beat(e.u)?1.25:1)*(e.fill?1.6:1);
+      for(const h of sets){const l=[...b,...h];if(l.length>cap)continue;const gain=Math.max(0,want*most-h.reduce((a,x)=>a+x.w,0));
+        if(!l.length){out.push({f:[],hp:0,fg:[],cost:pen+gain,span:0,l});continue}
+        for(const x of handShapes(l.map(x=>x.p),o.tun,o.maxFret,o.capo,cache).slice(0,l.length===1?24:12))out.push({...x,l,cost:x.cost+pen+gain})}}
+    const solo=out.filter(x=>x.l.length<=1).slice(0,24);out.sort((a,b)=>a.cost-b.cost);return[...new Set([...out.slice(0,70),...solo])]};
+  let prev=null;const col=[];
+  for(const e of evs){const S=get(e);if(!S.length)continue;const cur=S.map(x=>({x,c:1e9,b:null,hp:x.hp}));const gap=prev?Math.max(.03,(e.u-prev.u)*sec):1,speed=Math.min(3,Math.max(.4,.22/gap));
+    for(const q of cur){const a=q.x,own=a.cost+(a.l.length>1?.35*(a.l.length-1)*Math.max(0,speed-1):0);if(!prev){q.c=own;continue}
+      for(const r of prev.cur){const b=r.x;let t=0,hp=a.hp||r.hp;const moved=a.hp&&r.hp&&a.hp!==r.hp;if(moved)t+=(1+.45*Math.abs(a.hp-r.hp))*speed*(b.hp?1:.5);
+        for(let i=0;i<b.l.length;i++){const y=b.l[i];if(y.end<=e.u)continue;const[st,fr]=b.f[i],j=a.l.findIndex(z=>z.k==='held'&&z.n===y.n);
+          if(j>=0){if(a.f[j][0]!==st)t+=30;else if(a.fg[j]!==b.fg[i])t+=3;continue}
+          // would this move or shape silence a note that should ring on?
+          if(a.f.some(z=>z[0]===st)||fr&&(moved||a.fg.some((g,k)=>g&&g===b.fg[i]&&a.f[k][1]!==fr)))t+=(y.k==='bass'?.9:.3)*Math.min(1.5,(y.end-e.u)/24)}
+        if(a.l.length===1&&b.l.length===1){const d=Math.abs(a.f[0][0]-b.f[0][0]);if(d>1)t+=.3*(d-1)*Math.min(1.5,speed);if(d&&(a.l[0].n.leg||a.l[0].n.after||b.l[0].n.slide))t+=2.5;if(d&&a.fg[0]&&a.fg[0]===b.fg[0]&&a.hp===r.hp)t+=.35*speed}
+        const c=r.c+t+own;if(c<q.c){q.c=c;q.b=r;q.hp=hp}}}
+    prev={cur,u:e.u};col.push({cur,e})}
+  const V1=[],V2=[];let moves=0,h=0,high=0,span=0,most=0;const kept={mel:0,bass:0,harm:0,fills:0};if(!col.length)return{vs:[V1,V2],cost:0,moves,high,span,kept,total:{mel:0,bass:bt,harm:ht},most};
+  let q=col[col.length-1].cur.reduce((a,b)=>b.c<a.c?b:a);const cost=q.c,path=[];for(let i=col.length-1;i>=0;i--){path.unshift({u:col[i].e.u,x:q.x});q=q.b}
+  let ring=[];const stop=(r,u)=>{if(r.ev.end>u)r.cut=u};
+  for(const{u,x}of path){const fresh=[];if(x.hp){if(h&&h!==x.hp){moves++;ring=ring.filter(r=>r.f&&r.k!=='held'&&!x.l.some(z=>z.k==='held'&&z.n===r.src)?(stop(r,u),false):true)}h=x.hp}span=Math.max(span,x.span);
+    ring=ring.filter(r=>r.end>u);
+    x.l.forEach((l,i)=>{const[st,f]=x.f[i];high=Math.max(high,f);if(l.k==='held')return;
+      ring=ring.filter(r=>r.s===st||r.fg&&r.fg===x.fg[i]&&r.f!==f?(stop(r,u),false):true);
+      const n={...l.n,p:l.p,s:st,f,fg:x.fg[i],src:l.n.src,slide:l.k==='mel'?l.n.slide:0,vib:l.k==='mel'?l.n.vib:0,slideFrom:l.k==='mel'?l.n.slideFrom:null};
+      fresh.push({n,k:l.k,end:l.end});kept[l.k]++});
+    const a=fresh.filter(z=>z.k==='mel'),b=fresh.filter(z=>z.k!=='mel');
+    for(const[g,V]of[[a,V1],[b,V2]])if(g.length){const ev={u,end:Math.max(...g.map(z=>z.end)),notes:g.map(z=>z.n).sort((p,q)=>q.p-p.p)};V.push(ev);for(const z of g)ring.push({ev,s:z.n.s,f:z.n.f,fg:z.n.fg,end:ev.end,src:l0(x,z),k:z.k,get cut(){return 0},set cut(v){ev.cuts=(ev.cuts||[]);ev.cuts.push(v)}})}
+    most=Math.max(most,x.l.length)}
+  function l0(x,z){return x.l.find(l=>l.p===z.n.p)?.n}
+  for(const V of[V1,V2])V.forEach((e,i)=>{const nx=V[i+1]?V[i+1].u:1e9;if(e.cuts)e.end=Math.min(e.end,...e.cuts);e.end=Math.min(nx,e.end);if(nx-e.end>0&&nx-e.end<=6&&!e.cuts)e.end=nx;if(e.end<=e.u)e.end=Math.min(nx,e.u+6);delete e.cuts;
+    // a shortened accompaniment note gets a plain, readable length
+    if(V===V2&&e.end<nx){const d=e.end-e.u,t=e.u%24%6||d%3?[96,72,48,24,16,8,4]:[96,72,48,36,24,18,12,6,3],g=t.find(x=>x<=d&&((e.u+x)%6===0||t[4]===16));if(g)e.end=e.u+g}});
+  kept.fills=fills;return{vs:[V1,V2],cost,moves,high,span,kept,total:{mel:lead.length,bass:bt,harm:ht},most}}
+
 /* ---------- build the written score ----------
    opts: {mode:'lead'|'solo'|'band'|'track', track, tuning, capo, maxFret, transpose, octave:'auto'|n, scale:.5|1|2, meter, tab, staff} */
 function engrave(s,opts={}){
@@ -151,13 +213,14 @@ function engrave(s,opts={}){
   let sc=o.scale;if(sc==='auto'){const b=s.tempos[0].bpm;sc=1;if(b>190)sc=.5;else if(b<58)sc=2}
   const role=rankTracks(s),parts=[];const pt=(name,vs,x)=>vs.some(v=>v&&v.notes.length)&&parts.push({name,voices:vs.filter(Boolean),...x});
   const gt=o.tuning,isBass=/bass/.test(gt);
+  const solo=(name,ts)=>{const r=rankTracks({...s,tracks:ts}),l=r.lead||ts[0],rest=ts.filter(t=>t!==l&&t!==r.bass).sort((a,b)=>med(b.notes.map(n=>n.p))-med(a.notes.map(n=>n.p)));pt(name,[l,r.bass||{notes:[]},...rest],{tun:isBass?'standard':gt,arr:1})};
   if(o.mode==='whole'){const ch=o.parts||[],pick=s.tracks.map((t,i)=>({t,w:ch[i]||'score'})),tb=pick.filter(x=>x.w==='guitar'&&!x.t.drum);
-    if(o.combine&&tb.length>1){const top=tb.map(x=>x.t).sort((a,b)=>med(b.notes.map(n=>n.p))-med(a.notes.map(n=>n.p)));pt(o.optimize?'Guitar, optimized':'Guitar',[top[0],{notes:top.slice(1).flatMap(t=>t.notes)}],{tun:isBass?'standard':gt,solo:1})}
+    if(o.combine&&tb.length>1)solo('One guitar',tb.map(x=>x.t));
     for(const{t,w}of pick){if(w==='hide')continue;if(t.drum)pt(t.name,[t],{drum:true});
       else if(w==='bass')pt(t.name+(o.optimize?' (bass, optimized)':' (bass)'),[t],{tun:gt==='bass5'?'bass5':'bass'});else if(w==='guitar'&&!(o.combine&&tb.length>1))pt(t.name+(o.optimize?' (guitar, optimized)':' (guitar)'),[t],{tun:isBass?'standard':gt});else pt(t.name,[t],{plain:1})}
     if(!parts.length)pt(s.tracks[0].name,[s.tracks[0]],s.tracks[0].drum?{drum:true}:{plain:1})}
   else if(o.mode==='track'){const t=s.tracks[o.track]||s.tracks[0];pt(t.name,[t],{drum:t.drum,tun:gt})}
-  else if(o.mode==='solo')pt('Solo guitar',role.bass?[role.lead,role.bass]:[role.lead],{tun:isBass?'standard':gt,solo:1});
+  else if(o.mode==='solo'){const ts=s.tracks.filter(t=>!t.drum);solo('Solo guitar',ts.length?ts:s.tracks)}
   else if(o.mode==='band'){pt('Lead guitar',[role.lead],{tun:isBass?'standard':gt});role.rest.forEach((t,i)=>pt(role.rest.length>1?'Guitar '+(i+2):'Second guitar',[t],{tun:isBass?'standard':gt}));if(role.bass)pt('Bass guitar',[role.bass],{tun:gt==='bass5'?'bass5':'bass'});const dr=s.tracks.filter(t=>t.drum);if(dr.length)pt('Drums',[{drum:true,notes:dr.flatMap(t=>t.notes)}],{drum:true})}
   else{const t=isBass&&role.bass?role.bass:role.lead||s.tracks[0];pt(t.drum?'Drums':isBass?'Bass guitar':'Lead guitar',[t],{drum:t.drum,tun:gt})}
   for(const p of parts)p.qz=quantizer(s,sc,p.voices.map(v=>v.notes));const qk=UQ/s.tpq*sc,[tn,td]=o.meter||detectMeter(s),BAR=UQ*4*tn/td;
@@ -180,7 +243,7 @@ function engrave(s,opts={}){
   const kf=((x)=>{let f=key.f+7*o.transpose;f=((f%12)+18)%12-6;return f})();
   let dropped=0,folded=0,shiftInfo=[];
   for(const p of parts){const qz=p.qz;
-    const vs=p.voices.map((v,vi)=>{const ns=v.notes.map(n=>{const a=qz.at(n.t),e=Math.max(a+1,qz.at(n.t+n.d));return{u:a,e,p:n.p+o.transpose,v:n.v,vib:n.vib,slideTo:n.slideTo!=null?n.slideTo+o.transpose:null,slideFrom:n.slideFrom!=null?n.slideFrom+o.transpose:null,leg:n.leg,drum:n.drum,src:n,bend:n.bends&&Math.max(...n.bends.map(b=>b.s))}}).filter(n=>n.u<total&&n.u>=bars[0].u);
+    let vs=p.voices.map((v,vi)=>{const ns=v.notes.map(n=>{const a=qz.at(n.t),e=Math.max(a+1,qz.at(n.t+n.d));return{u:a,e,p:n.p+o.transpose,v:n.v,vib:n.vib,slideTo:n.slideTo!=null?n.slideTo+o.transpose:null,slideFrom:n.slideFrom!=null?n.slideFrom+o.transpose:null,leg:n.leg,drum:n.drum,src:n,bend:n.bends&&Math.max(...n.bends.map(b=>b.s))}}).filter(n=>n.u<total&&n.u>=bars[0].u);
       ns.sort((a,b)=>a.u-b.u||b.p-a.p);
       // expand slides from the driver into two notes
       const ex=[];for(const n of ns){if(n.slideTo!=null&&n.slideTo!==n.p&&n.e-n.u>=12&&Math.abs(n.slideTo-n.p)<13){const h=n.e-n.u>=24?(n.e-n.u)/2:6,m=qz.end(n.u+h,n.u);if(m>=n.e){ex.push(n);continue}ex.push({...n,e:m,slide:1,slideTo:null},{...n,u:m,p:n.slideTo,slideTo:null,after:1})}else ex.push(n)}
@@ -194,6 +257,16 @@ function engrave(s,opts={}){
       return ev});
     if(p.plain){p.shift=[0];const m=med(vs.flatMap(v=>v.flatMap(e=>e.notes.map(n=>n.p))));p.clef=m<57?'F':'G';p.ott=m>=86?1:m<34?-1:0;
       vs.forEach(v=>v.forEach((e,i)=>{const nx=v[i+1];if(nx&&e.notes.length===1&&nx.notes.length===1&&nx.u===e.end&&e.notes[0].slide)e.notes[0].tech='sl'}))}
+    else if(p.arr){
+      p.tuning=TUNINGS[p.tun].t;p.capo=o.capo;const sec=60/((s.tempos[0].bpm*sc)||120)/UQ,ns=v=>v.flatMap(e=>e.notes),fo={tun:p.tuning,maxFret:o.maxFret,capo:o.capo};
+      const t0=o.octave!=='auto'?+o.octave*12:octaveShift(ns(vs[0]),p.tuning,o.maxFret,o.capo,70),b0=vs[1].length?(o.octave!=='auto'?+o.octave*12:octaveShift(ns(vs[1]),p.tuning,o.maxFret,o.capo,45)):0;
+      const run=(a,b)=>{const mv=(v,x)=>v.map(e=>({u:e.u,end:e.end,notes:e.notes.map(n=>({...n,p:n.p+x,slideFrom:n.slideFrom!=null?n.slideFrom+x:null}))}));return arrangeSolo(mv(vs[0],a),mv(vs[1],b),vs.slice(2).map(v=>mv(v,0)),fo,sec,o.level||2,u=>u-bars[bi(u)].u)};
+      let best=null;for(const x of o.octave==='auto'?[0,-12,12]:[0]){const ps=ns(vs[0]).map(n=>n.p+t0+x),lo=Math.min(...p.tuning)+o.capo,hi=Math.max(...p.tuning)+o.maxFret,bad=ps.filter(q=>q<lo||q>hi).length,r=run(t0+x,b0),sc2=(r.cost+10*bad)/Math.max(1,r.total.mel)+(x?.4:0)+Math.max(0,63-med(ps))*.15;if(!best||sc2<best.sc)best={r,sc:sc2,x,bad}}
+      const r=best.r,k=r.kept,t=r.total,sh=t0+best.x;vs=r.vs;p.shift=[sh,b0];folded+=best.bad;const af={cost:r.cost,moves:r.moves,high:r.high,span:r.span};p.opt={before:af,after:af,score:best.sc};
+      info.push('Arranged for one hand: all '+k.mel+' melody notes'+(t.bass?', '+k.bass+' of '+t.bass+' bass notes':'')+(t.harm?' and '+k.harm+' harmony notes picked from the other tracks':'')+'. Never more than '+r.most+(r.most===1?' note':' notes')+' at once, with '+r.moves+(r.moves===1?' hand move.':' hand moves.')+(k.fills?' Where the melody rests, the next track carries the tune.':''));
+      if(sh)shiftInfo.push('melody '+(sh>0?'up ':'down ')+Math.abs(sh)/12+(Math.abs(sh)===12?' octave':' octaves'));if(b0)shiftInfo.push('bass '+(b0>0?'up ':'down ')+Math.abs(b0)/12+(Math.abs(b0)===12?' octave':' octaves'));
+      vs[0].forEach((e,i)=>{const nx=vs[0][i+1];if(!nx||nx.u!==e.end)return;const a=e.notes[0],b=nx.notes[0];if(a.s!==b.s||a.f===b.f)return;if((a.slide||b.slideFrom!=null&&Math.sign(b.slideFrom-b.p)===Math.sign(a.p-b.p))&&a.f&&b.f)a.tech='sl';else if(b.leg&&Math.abs(a.f-b.f)<=4)a.tech='h'});
+      if(!vs[1].length)vs=[vs[0]]}
     else if(!p.drum){
       p.tuning=TUNINGS[p.tun].t;const cap=/bass/.test(p.tun)?0:o.capo;p.capo=cap;const all=vs.flatMap(v=>v.flatMap(e=>e.notes));
       let sh;if(o.octave!=='auto')sh=[+o.octave*12,+o.octave*12];else if(p.solo&&vs.length>1){const top=octaveShift(vs[0].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,68),bot=octaveShift(vs[1].flatMap(e=>e.notes),p.tuning,o.maxFret,cap,48);sh=[top,bot]}else{const x=octaveShift(all,p.tuning,o.maxFret,cap,/bass/.test(p.tun)?38:64);sh=[x,x]}
@@ -221,7 +294,7 @@ function engrave(s,opts={}){
     p.evs=vs;p.bars=bars.map((b,i)=>vs.map(v=>[]));
     vs.forEach((v,vi)=>fillBars(p,v,vi,bars,bi,qz));
   }
-  const op=parts.filter(p=>p.opt);if(op.length){const t=(k,f)=>op.reduce((a,p)=>f(a,p.opt[k]),0),mv=k=>t(k,(a,x)=>a+x.moves),hi=k=>t(k,(a,x)=>Math.max(a,x.high));const cb=t('before',(a,x)=>a+x.cost),ca=t('after',(a,x)=>a+x.cost),pc=Math.round((1-ca/cb)*100);info.push((pc>0?'Fingering optimized, about '+pc+'% easier by Tabwerk’s estimate (moves, stretches and speed together).':'The fingering was already as easy as Tabwerk can make it.')+' Hand moves: '+mv('before')+' before, '+mv('after')+' now. Highest fret: '+hi('before')+' before, '+hi('after')+' now.')}
+  const op=parts.filter(p=>p.opt),oq=op.filter(p=>!p.arr);if(oq.length){const t=(k,f)=>oq.reduce((a,p)=>f(a,p.opt[k]),0),mv=k=>t(k,(a,x)=>a+x.moves),hi=k=>t(k,(a,x)=>Math.max(a,x.high));const cb=t('before',(a,x)=>a+x.cost),ca=t('after',(a,x)=>a+x.cost),pc=Math.round((1-ca/cb)*100);info.push((pc>0?'Fingering optimized, about '+pc+'% easier by Tabwerk’s estimate (moves, stretches and speed together).':'The fingering was already as easy as Tabwerk can make it.')+' Hand moves: '+mv('before')+' before, '+mv('after')+' now. Highest fret: '+hi('before')+' before, '+hi('after')+' now.')}
   if(shiftInfo.length)info.push('Moved to fit the instrument: '+shiftInfo.join(', ')+'.');
   if(folded)info.push(folded+(folded===1?' note was':' notes were')+' outside the fretboard and moved by an octave.');
   if(dropped)info.push(dropped+(dropped===1?' note was':' notes were')+' left out because no hand shape reaches '+(dropped===1?'it':'them')+'.');
@@ -255,7 +328,7 @@ function toTex(E,view='both'){const q=x=>'"'+String(x).replace(/["\\]/g,"'")+'"'
     for(let v=0;v<p.evs.length;v++){if(two)L.push('\\voice');
       E.bars.forEach((b,i)=>{let h='';if(v===0){if(b.showTs)h+='\\ts ('+b.ts.join(' ')+') ';if(!i&&!p.drum)h+='\\clef '+(bass||p.clef==='F'?'F4':'G2')+' '+(p.ott?'\\ottava '+(p.ott>0?'8va':'8vb')+' ':'');if(!i&&!p.drum)h+='\\ks '+keyName(E.key).replace('F#','F#')+' ';if(b.bpm!=null)h+='\\tempo '+Math.round(b.bpm)+' ';if(b.ro)h+='\\ro ';if(b.rc)h+='\\rc '+b.rc+' '}
         const bt=p.bars[i][v].map(x=>{const[d,dot]=beatVal(x),pr=(dot?'d ':'')+(x.tu?'tu 3 ':'');let s;
-          if(!x.ev)s='r';else{const ns=x.ev.notes.map(n=>{if(p.drum)return DRUM_TEX(n.drum);if(p.plain){const z=spell(n.p,E.key),e=[];if(x.tie)e.push('t');if(n.vib&&x.d>=24&&!x.tie)e.push('v');return z.step+(z.alter>0?'#':z.alter<0?'b':'')+z.oct+(e.length?'{'+e.join(' ')+'}':'')}const st=n.s+1,last=x===lastPiece(p,v,x),e=[];if(n.vib&&x.d>=24&&!x.tie)e.push('v');if(last&&n.tech==='sl')e.push('sl');if(last&&n.tech==='h')e.push('h');if(E.fingers&&n.fg&&!x.tie)e.push('lf '+(n.fg+1));return(x.tie?'-':n.f)+'.'+st+(e.length?' {'+e.join(' ')+'}':'')});if(p.drum&&x.tie)s='r';else s=ns.length>1?'('+(p.drum?[...new Set(ns)]:ns).join(' ')+')':ns[0]}
+          if(!x.ev)s='r';else{const ns=x.ev.notes.map(n=>{if(p.drum)return DRUM_TEX(n.drum);if(p.plain){const z=spell(n.p,E.key),e=[];if(x.tie)e.push('t');if(n.vib&&x.d>=24&&!x.tie)e.push('v');return z.step+(z.alter>0?'#':z.alter<0?'b':'')+z.oct+(e.length?'{'+e.join(' ')+'}':'')}const st=n.s+1,last=x===lastPiece(p,v,x),e=[];if(n.vib&&x.d>=24&&!x.tie)e.push('v');if(last&&n.tech==='sl')e.push('sl');if(last&&n.tech==='h')e.push('h');return(x.tie?'-':n.f)+'.'+st+(e.length?' {'+e.join(' ')+'}':'')});if(p.drum&&x.tie)s='r';else s=ns.length>1?'('+(p.drum?[...new Set(ns)]:ns).join(' ')+')':ns[0]}
           return s+'.'+d+(pr?' {'+pr.trim()+'}':'')});
         L.push(h+(bt.length?bt.join(' '):'r.1')+(i<E.bars.length-1?' |':''))})}});
   return L.join('\n')}

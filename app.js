@@ -6,7 +6,7 @@ const player=new Player(()=>bar());
 const nap=()=>new Promise(r=>setTimeout(r,30));
 function say(t){$('msg').firstElementChild.textContent=t;$('msg').hidden=!t}
 $('msg').lastElementChild.onclick=()=>say('');
-function show(v){S.view=v;for(const[k,b]of[['Open','nOpen'],['Songs','nSongs'],['Score','nScore'],['Play','nPlay']]){const on=k.toLowerCase()===v;$('v'+k).hidden=!on;on?$(b).setAttribute('aria-current','page'):$(b).removeAttribute('aria-current')}
+function show(v){S.view=v;$('nOpen').hidden=$('nSongs').hidden&&$('nScore').hidden;for(const[k,b]of[['Open','nOpen'],['Songs','nSongs'],['Score','nScore'],['Play','nPlay']]){const on=k.toLowerCase()===v;$('v'+k).hidden=!on;on?$(b).setAttribute('aria-current','page'):$(b).removeAttribute('aria-current')}
   if(v!=='play')emu.stop();else{player.playing&&player.pause();emu.go()}$('bar').hidden=!S.song||v==='play'||v==='open';scrollTo(0,0);if(v==='score'&&S.dirty)draw()}
 $('nOpen').onclick=()=>show('open');$('nSongs').onclick=()=>show('songs');$('nScore').onclick=()=>show('score');$('nPlay').onclick=()=>show('play');
 
@@ -91,7 +91,7 @@ async function look(auto){const r=S.res,b=$('nmWeb'),out=$('nmOut'),key=S.nk2,ne
 
 /* ---- one song ---- */
 function pick(s,go){if(player.playing)player.pause();S.song=s;if(S.rom&&s.insts)prepareInsts(s,S.rom);S.dirty=true;S.E=null;player.cur=0;$('nScore').hidden=false;$('title').value=s.name;
-$('oMode').innerHTML='<option value="whole">Whole song</option><option value="lead">Lead melody</option><option value="solo">Solo guitar</option><option value="band">Guitar band</option>';S.parts=s.parts||(s.parts=s.tracks.map(()=>'score'));$('comb').checked=!!s.combine;$('fing').checked=s.fingers!==false;S.role=rankTracks(s);
+$('oMode').innerHTML='<option value="whole">Whole song</option><option value="lead">Lead melody</option><option value="solo">Solo guitar</option><option value="band">Guitar band</option>';S.parts=s.parts||(s.parts=s.tracks.map(()=>'score'));$('comb').checked=!!s.combine;$('fing').checked=!!s.showF;$('oLev').value=s.level||2;S.role=rankTracks(s);
   player.mix&&player.mix.muted.clear();chips();sound(false);mark();if(go)show('score');else $('bar').hidden=false}
 function chips(){const s=S.song,w=$('oMode').value==='whole',m=player.mix?player.mix.muted:new Set();
   $('partsHelp').textContent=w?'The whole song is written as sheet music. Choose the parts you want tabbed.':'This arrangement picks its own channels. Choose “Whole song” to decide part by part.';
@@ -103,18 +103,19 @@ function chips(){const s=S.song,w=$('oMode').value==='whole',m=player.mix?player
 $('chips').onclick=e=>{const b=e.target.closest('button');if(!b)return;player.ctx();const i=+b.closest('.part').dataset.t,m=player.mix.muted;m.has(i)?m.delete(i):m.add(i);b.setAttribute('aria-pressed',!m.has(i));b.textContent=m.has(i)?'Muted':'Sound';player.refresh()};
 $('chips').onchange=e=>{const d=e.target.closest('.part'),i=+d.dataset.t;S.parts[i]=e.target.value;d.classList.toggle('tab',/guitar|bass/.test(e.target.value));$('combL').hidden=S.parts.filter(x=>x==='guitar').length<2;hand();draw()};
 const tabbed=()=>$('oMode').value!=='whole'||S.parts.some((x,i)=>/guitar|bass/.test(x)&&!S.song.tracks[i].drum);
-function hand(){const s=S.song,on=!!s.opt,ok=tabbed();$('optB').disabled=!ok;$('optB').setAttribute('aria-pressed',on);$('optB').textContent=on?'Undo optimizing':'Optimize fingering';$('optB').classList.toggle('main',!on);$('fingL').hidden=!on||!ok;$('optS').hidden=true;
-  $('optT').textContent=!ok?'Tab at least one part first.':on?'':'Finds the frets that need the fewest and shortest hand moves at this tempo, and shows which finger to use.'}
-$('optB').onclick=()=>{S.song.opt=!S.song.opt;hand();draw()};$('fing').onchange=e=>{S.song.fingers=e.target.checked;draw()};
+const merged=()=>$('oMode').value==='solo'||$('oMode').value==='whole'&&$('comb').checked&&S.parts.filter((x,i)=>x==='guitar'&&!S.song.tracks[i].drum).length>1;
+function hand(){const s=S.song,on=!!s.opt,ok=tabbed(),mg=merged(),other=!mg||$('oMode').value==='whole'&&S.parts.includes('bass');$('levL').hidden=!mg;$('optB').hidden=!other;$('optB').disabled=!ok;$('optB').setAttribute('aria-pressed',on);$('optB').textContent=on?'Undo optimizing':'Optimize fingering';$('optB').classList.toggle('main',!on);$('fingL').hidden=!ok||!on&&!mg;$('optS').hidden=true;
+  $('optT').textContent=!ok?'Tab at least one part first.':mg?'The combined part is arranged so one hand can play it: the full melody, then as much bass and harmony as fits.':on?'':'Finds the frets that need the fewest and shortest hand moves at this tempo.'}
+$('optB').onclick=()=>{S.song.opt=!S.song.opt;hand();draw()};$('fing').onchange=e=>{S.song.showF=e.target.checked;draw()};$('oLev').onchange=e=>{S.song.level=+e.target.value;draw()};
 const setAll=(f,c)=>{S.song.tracks.forEach((t,i)=>S.parts[i]=t.drum?'score':f(t));S.song.combine=c;$('comb').checked=c;chips();draw()};
 $('qAll').onclick=()=>setAll(t=>t===S.role.bass?'bass':'guitar',false);$('qOne').onclick=()=>setAll(()=>'guitar',true);$('qNone').onclick=()=>setAll(()=>'score',false);
 async function suggest(job){ // would a capo or Drop D make the optimized fingering clearly easier?
-  const s=S.song,E=S.E,o=opts();$('optS').hidden=true;if(!s.opt||!E.parts.some(p=>p.opt&&!/bass/.test(p.tun)))return;let best=null;const mv=e=>e.parts.reduce((a,p)=>a+(p.opt?p.opt.after.moves:0),0);
+  const s=S.song,E=S.E,o=opts();$('optS').hidden=true;if(!s.opt&&!merged()||!E.parts.some(p=>p.opt&&!/bass/.test(p.tun)))return;let best=null;const mv=e=>e.parts.reduce((a,p)=>a+(p.opt?p.opt.after.moves:0),0);
   for(const alt of[...[1,2,3,4,5].filter(c=>c!==o.capo).map(c=>({capo:c,t:'a capo on fret '+c})),...(o.tuning==='standard'?[{tuning:'dropd',t:'Drop D tuning'}]:[]),...(o.capo?[{capo:0,t:'no capo'}]:[])]){await nap();if(job!==S.job)return;let e;try{e=engrave(s,{...o,...alt})}catch(x){continue}if(!best||e.score<best.e.score)best={alt,e}}
   if(!best||best.e.score>E.score*.8||E.score-best.e.score<.1)return;const a=mv(E),b=mv(best.e);$('optS').textContent='Use '+best.alt.t+(b<a?' ('+b+(b===1?' hand move':' hand moves')+' instead of '+a+')':' (easier shapes)');$('optS').hidden=false;
   $('optS').onclick=()=>{if(best.alt.capo!=null)$('oCapo').value=best.alt.capo;if(best.alt.tuning)$('oTun').value=best.alt.tuning;draw()}}
-$('comb').onchange=e=>{S.song.combine=e.target.checked;draw()};
-const opts=()=>{const m=$('oMode').value;return{mode:m,parts:S.parts,combine:$('comb').checked,optimize:!!S.song.opt,fingers:$('fing').checked,tuning:$('oTun').value,capo:+$('oCapo').value,maxFret:+$('oFret').value,transpose:+$('oTr').value,octave:$('oOct').value==='auto'?'auto':+$('oOct').value,scale:$('oScale').value==='auto'?'auto':+$('oScale').value,meter:$('oMeter').value?$('oMeter').value.split('/').map(Number):null,sub:S.res&&S.res.songs.includes(S.song)?S.res.title:''}};
+$('comb').onchange=e=>{S.song.combine=e.target.checked;hand();draw()};
+const opts=()=>{const m=$('oMode').value;return{mode:m,parts:S.parts,combine:$('comb').checked,optimize:!!S.song.opt,fingers:$('fing').checked,level:+$('oLev').value,tuning:$('oTun').value,capo:+$('oCapo').value,maxFret:+$('oFret').value,transpose:+$('oTr').value,octave:$('oOct').value==='auto'?'auto':+$('oOct').value,scale:$('oScale').value==='auto'?'auto':+$('oScale').value,meter:$('oMeter').value?$('oMeter').value.split('/').map(Number):null,sub:S.res&&S.res.songs.includes(S.song)?S.res.title:''}};
 function sound(keep=true){const s=S.song;if(!s)return;const w=$('sound').value;if(w!=='game'&&!S.E)try{S.E=engrave(s,opts())}catch(e){}
   player.load(s,[...(w!=='part'?gameEvents(s):[]),...(w!=='game'&&S.E?partEvents(S.E,s):[])],keep);bar()}
 let api=null,beats=[];
@@ -126,9 +127,10 @@ async function draw(){S.dirty=false;const s=S.song,job=S.job=(S.job||0)+1;$('wai
     api.renderScore(S.sc,S.sc.tracks.map((_,i)=>i));legend();neck();tick(true);if($('sound').value!=='game')sound();suggest(job)}
   catch(e){console.error(e);$('wait').textContent='This arrangement could not be written. Try another part.'}}
 const tickSec=t=>songSeconds(S.song,t),secTick=x=>{const s=S.song;let acc=0;for(let i=0;i<s.tempos.length;i++){const a=s.tempos[i],k=60/a.bpm/s.tpq,z=s.tempos[i+1],d=z?(z.t-a.t)*k:1e9;if(x<acc+d)return a.t+(x-acc)/k;acc+=d}return 0};
-function paint(){ // finger numbers get their own colour, so they cannot be mistaken for frets
-  if(S.E.fingers)for(const t of $('at').querySelectorAll('text'))if(/^[\uED10-\uED17]$/.test(t.textContent.trim())){t.style.fill='#c2185b';t.setAttribute('class',(t.getAttribute('class')||'')+' fingerno')}}
-const LET=m=>PN[m%12],short=p=>{const w=p.name.replace(/[(,].*/,'').trim().split(/[ ·]+/);return w[0].slice(0,w.length>1?1:4)+(w.slice(1).find(x=>/^\d+$/.test(x))||'')};
+const FC=['#dfe3ea','#a9cdff','#a8e6a1','#dcb8ff','#ffb0c0'];
+function paint(){ // which finger to use is a colour behind the fret, so there is only ever one number to read
+  $('hl').classList.toggle('col',S.E.fingers);  $('tint').innerHTML=S.E.fingers?S.spots.filter(q=>q.tab&&q.n.fg).map(q=>`<i style="left:${q.x-3}px;top:${q.y-1}px;width:${q.w+6}px;height:${q.h+2}px;background:${FC[q.n.fg]}"></i>`).join(''):''}
+const LET=m=>PN[m%12],short=p=>{const w=(p.arr?'Gtr':p.name).replace(/[(,].*/,'').trim().split(/[ ·]+/);return w[0].slice(0,w.length>1?1:4)+(w.slice(1).find(x=>/^\d+$/.test(x))||'')};
 function index(){ // where every beat and note sits on the page
   beats=[];S.spots=[];S.rows=[];$('lab').innerHTML='';const L=api.renderer.boundsLookup||api.boundsLookup;if(!L||!S.E)return;const at=new Map();let lab='';
   for(const sy of L.staffSystems){const row={y:sy.visualBounds.y,h:sy.visualBounds.h,staves:[]};S.rows.push(row);sy.bars.forEach((mb,mi)=>{const count={};
@@ -138,7 +140,7 @@ function index(){ // where every beat and note sits on the page
           if(nth===1){const k=Math.round(u*10);if(!at.has(k)){const o={u,x:x.visualBounds.x,y:row.y,h:row.h,r:v.x+v.w,row:S.rows.length-1};at.set(k,o);beats.push(o)}}
           if(pc&&pc.ev)for(const n of x.notes||[]){const q=n.noteHeadBounds,m=p.drum?pc.ev.notes[Math.min(pc.ev.notes.length-1,n.note.index)]:pc.ev.notes.find(z=>p.plain?z.p===n.note.realValue:p.tuning.length-z.s===n.note.string);
             if(m)S.spots.push({u,e:u+pc.d,x:q.x,y:q.y,w:q.w,h:q.h,tab:tabS,pi,n:m,ev:pc.ev})}}}})}
-  $('lab').innerHTML=lab;paint();beats.sort((a,b)=>a.u-b.u);S.spots.sort((a,b)=>a.u-b.u);const a=$('at');for(const i of['lab','hl'])$(i).style.cssText=`left:${a.offsetLeft}px;top:${a.offsetTop}px`;S.hk='';S.cx='';tip(null);tick(true)}
+  $('lab').innerHTML=lab;beats.sort((a,b)=>a.u-b.u);S.spots.sort((a,b)=>a.u-b.u);paint();const a=$('at');for(const i of['lab','hl','tint'])$(i).style.cssText=`left:${a.offsetLeft}px;top:${a.offsetTop}px`;S.hk='';S.cx='';tip(null);tick(true)}
 const ownerOf=n=>S.song.tracks.findIndex(t=>t.notes.includes(n.src));
 /* tap a note to see what it is */
 const FN=['open string','index finger','middle finger','ring finger','pinky'];
@@ -161,7 +163,7 @@ function neck(){const tb=S.E.parts.map((p,i)=>i).filter(i=>!S.E.parts[i].drum&&!
 const shut=v=>{$('neckBox').classList.toggle('shut',v);$('neckB').textContent=v?'Show fretboard':'Hide fretboard';$('neckB').setAttribute('aria-expanded',!v)};
 try{shut(localStorage.getItem('tw-neck')==='0')}catch(e){}$('neckB').onclick=()=>{const v=!$('neckBox').classList.contains('shut');shut(v);try{localStorage.setItem('tw-neck',v?'0':'1')}catch(e){}};
 function legend(){const E=S.E,p=E.parts.find(p=>!p.plain&&!p.drum),l=$('key');l.hidden=!p;if(!p)return;const names=p.tuning.slice().reverse().map(LET).join(' ');
-  l.innerHTML=`<span><b class="fr">7</b> Number on a line: the fret to press. 0 is the open string.</span>${E.fingers?'<span><b class="fi">3</b> Pink number above: the finger to press with. 1 index, 2 middle, 3 ring, 4 pinky.</span>':''}<span><b class="nw">7</b> Yellow: playing now.</span><span>Lines from bottom to top: <b>${names}</b>. The thickest string is at the bottom.</span>`}
+  l.innerHTML=`<span><b class="fr">7</b> A number on a line is the fret to press. 0 is the open string.</span>${E.fingers?'<span>Colors show the finger: '+['index','middle','ring','pinky'].map((x,i)=>`<b class="fi" style="background:${FC[i+1]}">${x}</b>`).join(' ')+'</span>':''}<span><b class="nw"${E.fingers?' style="background:#fff;box-shadow:0 0 0 2.5px #f2a900"':''}>7</b> ${E.fingers?'A yellow ring':'Yellow'} is playing now.</span><span>Lines from bottom to top: <b>${names}</b>. The thickest string is at the bottom.</span>`}
 function bar(){const s=S.song;if(!s)return;$('barT').textContent=s.name;$('pp').textContent=player.playing?'❚❚':'▶';$('pp').setAttribute('aria-label',player.playing?'Pause':'Play');mark();tick()}
 let lastRow=-1,lastTxt=0,touched=0;for(const t of['wheel','touchmove'])addEventListener(t,()=>touched=Date.now(),{passive:true});
 const before=(a,u)=>{let i=0,j=a.length-1;while(i<j){const m=i+j+1>>1;if(a[m].u<=u)i=m;else j=m-1}return i};
@@ -175,8 +177,8 @@ function tick(force){const s=S.song;if(!s||S.view==='play')return;const t=player
   // light up what is sounding
   const on=[];for(let i=before(S.spots,u+.05);i>=0&&S.spots[i].u>u-97;i--){const q=S.spots[i];if(q.u<=u+.05&&q.e>u+.05)on.push(q)}
   const hk=on.map(q=>q.x+','+q.y).join();if(hk!==S.hk){S.hk=hk;document.querySelectorAll('#hl .now').forEach(x=>x.remove());$('hl').insertAdjacentHTML('beforeend',on.map(q=>`<i class="now${q.tab?' t':''}" style="left:${q.x-(q.tab?3.5:2)}px;top:${q.y-(q.tab?1.5:2)}px;width:${q.w+(q.tab?7:4)}px;height:${q.h+(q.tab?3:4)}px"></i>`).join(''))}
-  const d=$('dots'),p=S.E.parts[S.np];if(d&&p&&p.tuning){const ns=[...new Set(on.filter(q=>q.pi===S.np).map(q=>q.n))],k=ns.map(n=>n.s+'.'+n.f+'.'+n.fg).join();if(k!==S.nk){S.nk=k;const H=24*p.tuning.length,nb=$('neck'),fr=ns.map(n=>n.f).filter(Boolean);if(fr.length&&nb.scrollWidth>nb.clientWidth+4){const z=nb.scrollWidth/780,lo=(S.nx(Math.min(...fr))-S.nw)*z,hi=(S.nx(Math.max(...fr))+S.nw)*z;if(lo<nb.scrollLeft||hi>nb.scrollLeft+nb.clientWidth)nb.scrollTo({left:Math.max(0,(lo+hi-nb.clientWidth)/2),behavior:'smooth'})}
-      d.innerHTML=[...new Set(ns.map(n=>n.f))].filter(Boolean).map(f=>`<rect x="${S.nx(f)-S.nw/2+1}" y="8" width="${S.nw-2}" height="${H+14}" fill="#ffd54a" opacity=".28"/>`).join('')+ns.map(n=>{const X=S.nx(n.f),Y=17+24*n.s,fg=S.E.fingers&&n.fg;return`<circle cx="${X}" cy="${Y}" r="12" fill="#ffd54a"/><text x="${X}" y="${Y+5}" font-size="14" font-weight="800" text-anchor="middle" fill="#1a1b3a">${n.f}</text>${fg?`<circle cx="${X+15}" cy="${Y-7}" r="8" fill="#c2185b"/><text x="${X+15}" y="${Y-3}" font-size="11" font-weight="800" text-anchor="middle" fill="#fff">${fg}</text>`:''}`}).join('')}}}
+  const d=$('dots'),p=S.E.parts[S.np];if(d&&p&&p.tuning){const ns=[...new Set(on.filter(q=>q.pi===S.np).map(q=>q.n))],k=ns.map(n=>n.s+'.'+n.f+'.'+n.fg).join();if(k!==S.nk){S.nk=k;$('neckN').textContent=ns.length===1?(ns[0].f?'Fret '+ns[0].f:'Open')+', '+stringName(p,ns[0].s)+' string'+(S.E.fingers&&ns[0].fg?', '+FN[ns[0].fg]:''):ns.length?ns.length+' notes together':'';const H=24*p.tuning.length,nb=$('neck'),fr=ns.map(n=>n.f).filter(Boolean);if(fr.length&&nb.scrollWidth>nb.clientWidth+4){const z=nb.scrollWidth/780,lo=(S.nx(Math.min(...fr))-S.nw)*z,hi=(S.nx(Math.max(...fr))+S.nw)*z;if(lo<nb.scrollLeft||hi>nb.scrollLeft+nb.clientWidth)nb.scrollTo({left:Math.max(0,(lo+hi-nb.clientWidth)/2),behavior:'smooth'})}
+      d.innerHTML=[...new Set(ns.map(n=>n.f))].filter(Boolean).map(f=>`<rect x="${S.nx(f)-S.nw/2+1}" y="8" width="${S.nw-2}" height="${H+14}" fill="#ffd54a" opacity=".28"/>`).join('')+ns.map(n=>{const X=S.nx(n.f),Y=17+24*n.s;return`<circle cx="${X}" cy="${Y}" r="12" fill="${S.E.fingers&&n.fg?FC[n.fg]:'#ffd54a'}" stroke="#ffd54a" stroke-width="2.5"/><text x="${X}" y="${Y+5}" font-size="14" font-weight="800" text-anchor="middle" fill="#1a1b3a">${n.f}</text>`}).join('')}}}
 (function raf(){if(player.playing)tick();requestAnimationFrame(raf)})();
 $('pp').onclick=()=>player.playing?player.pause():player.play();$('seek').oninput=e=>player.seek(e.target.value/1000*S.song.secs);
 $('sound').onchange=()=>sound();$('speed').onchange=e=>{player.ctx();if(player.playing){const t=player.time();player.mix.rateMul=+e.target.value;player.restart(t)}else player.mix.rateMul=+e.target.value};
@@ -190,7 +192,7 @@ $('saves').onclick=async e=>{const x=e.target.dataset.x,s=S.song;if(!x)return;if
   if(x==='gp'){try{save(s.name+'.gp',new alphaTab.exporter.Gp7Exporter().export(S.sc,new alphaTab.Settings()))}catch(err){console.error(err);say('The Guitar Pro file could not be made. MusicXML opens in Guitar Pro too.')}}
   if(x==='wav'){e.target.disabled=true;e.target.textContent='Making audio';await nap();const m=new Mixer(32000);m.load(s,player.evs);if(player.mix)m.muted=new Set(player.mix.muted);save(s.name+'.wav',wavBytes(m,Math.min(600,s.secs+.4)),'audio/wav');e.target.disabled=false;e.target.textContent='WAV audio'}
   if(x==='print')print();
-  if(x==='keep'){try{await db('put',{key:Date.now(),song:s});saved();say(s.name+' is kept under Open.')}catch(err){say('This browser would not store the song.')}}};
+  if(x==='keep'){try{await db('put',{key:Date.now(),song:s});saved();say(s.name+' is kept on the Home page.')}catch(err){say('This browser would not store the song.')}}};
 
 /* ---- kept songs and cartridge saves ---- */
 function db(op,v,store='songs'){return new Promise((ok,no)=>{let r;try{r=indexedDB.open('tabwerk',2)}catch(e){return no(e)}r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('songs'))d.createObjectStore('songs',{keyPath:'key'});if(!d.objectStoreNames.contains('ram'))d.createObjectStore('ram',{keyPath:'key'})};r.onerror=()=>no(r.error);r.onsuccess=()=>{const t=r.result.transaction(store,op==='put'||op==='delete'?'readwrite':'readonly'),q=t.objectStore(store)[op](v);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);t.oncomplete=()=>r.result.close()}})}

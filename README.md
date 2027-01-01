@@ -11,7 +11,7 @@ When you change a file, change VERSION in `sw.js` too.
 - `roms.js` finds and decodes songs: Pokemon Gen 1, Pokemon Gen 2, and the GBA MusicPlayer2000 (Sappy) engine
 - `gb.js` Game Boy emulator that logs the sound chip, and the .gbs player
 - `listen.js` turns that log into notes, tempo and loops
-- `score.js` note values, key, bar lines, fingering (with the Optimize pass and finger numbers), MIDI and MusicXML
+- `score.js` note values, key, bar lines, fingering (with the Optimize pass), the one-guitar arranger, MIDI and MusicXML
 - `player.js` audio, made in `player-worker.js` on its own thread so drawing the score cannot interrupt it
 - `names.js` descriptive song labels for the Pokemon games
 - `titles.js` song titles for GBA games, by song number
